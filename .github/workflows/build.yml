@@ -1,0 +1,86 @@
+name: Build
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: dockx-windows-x86-64
+            asset: dockx-windows-x86-64.zip
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: dockx.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set build profile
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "BUILD_PROFILE=release" >> "$GITHUB_ENV"
+            echo "CARGO_PROFILE_FLAG=--release" >> "$GITHUB_ENV"
+          else
+            echo "BUILD_PROFILE=debug" >> "$GITHUB_ENV"
+            echo "CARGO_PROFILE_FLAG=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}-${{ env.BUILD_PROFILE }}
+
+      - name: Build binary
+        run: cargo build ${{ env.CARGO_PROFILE_FLAG }} --locked --target ${{ matrix.target }}
+
+      - name: Package Windows binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/${BUILD_PROFILE}/${{ matrix.binary }}" dist/
+
+      - name: Upload artifact
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Package release archive (Windows)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath "${{ matrix.asset }}"
+
+      - name: Publish release asset
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          asset="${{ matrix.asset }}"
+          if gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$asset"; then
+            echo "Release asset $asset already exists; skipping upload."
+            exit 0
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "$tag" --generate-notes || gh release view "$tag" >/dev/null
+          fi
+          gh release upload "$tag" "$asset"
