@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
@@ -83,6 +83,7 @@ pub struct DockApp {
     _auto_hide_task: Option<Task<()>>,
     visibility: DockVisibility,
     reveal_until: Option<Instant>,
+    trigger_since: Option<Instant>,
     hovered: Option<usize>,
     pressed: Option<usize>,
     tooltip_visible: bool,
@@ -184,6 +185,7 @@ impl DockApp {
             _auto_hide_task: Some(auto_hide_task),
             visibility: DockVisibility::default(),
             reveal_until: None,
+            trigger_since: None,
             hovered: None,
             pressed: None,
             tooltip_visible: false,
@@ -206,11 +208,11 @@ impl DockApp {
         snapshot: &process_windows::AutoHideSnapshot,
         cx: &mut Context<Self>,
     ) {
-        let (behavior, triggered) = {
+        let (behavior, in_trigger_zone, hide_timeout_ms, hover_trigger_ms) = {
             let state = self.state.read(cx);
             let config = state.config();
             let behavior = process_windows::dock_behavior(snapshot.top_window.as_ref(), config);
-            let triggered = behavior == DockBehavior::Hover
+            let in_trigger_zone = behavior == DockBehavior::Hover
                 && snapshot.cursor.is_some_and(|cursor| {
                     process_windows::in_trigger_zone(
                         cursor,
@@ -218,15 +220,28 @@ impl DockApp {
                         config.trigger_zone,
                     )
                 });
-            (behavior, triggered)
+            (
+                behavior,
+                in_trigger_zone,
+                config.hide_timeout_ms,
+                config.hover_trigger_ms,
+            )
         };
+        let now = Instant::now();
+        let triggered = hover_trigger_elapsed(
+            in_trigger_zone,
+            &mut self.trigger_since,
+            Duration::from_millis(u64::from(hover_trigger_ms)),
+            now,
+        );
         let interacting = self.has_dock_interaction();
         let visible = resolve_dock_visibility(
             behavior,
             triggered,
             interacting,
             &mut self.reveal_until,
-            Instant::now(),
+            now,
+            Duration::from_millis(u64::from(hide_timeout_ms)),
         );
         self.set_visible(visible, cx);
     }
@@ -1006,12 +1021,27 @@ impl Render for DockApp {
     }
 }
 
+fn hover_trigger_elapsed(
+    in_trigger_zone: bool,
+    trigger_since: &mut Option<Instant>,
+    delay: Duration,
+    now: Instant,
+) -> bool {
+    if !in_trigger_zone {
+        *trigger_since = None;
+        return false;
+    }
+    let since = *trigger_since.get_or_insert(now);
+    now.saturating_duration_since(since) >= delay
+}
+
 fn resolve_dock_visibility(
     behavior: DockBehavior,
     triggered: bool,
     interacting: bool,
     reveal_until: &mut Option<Instant>,
     now: Instant,
+    hide_timeout: Duration,
 ) -> bool {
     match behavior {
         DockBehavior::Visible => {
@@ -1024,7 +1054,7 @@ fn resolve_dock_visibility(
         }
         DockBehavior::Hover => {
             if triggered || interacting {
-                *reveal_until = Some(now + duration::reveal_timeout());
+                *reveal_until = Some(now + hide_timeout);
                 true
             } else {
                 let visible = reveal_until.is_some_and(|deadline| now < deadline);
@@ -1107,7 +1137,7 @@ fn tooltip_box(message: SharedString, cx: &mut Context<DockApp>) -> Div {
         .text_size(font_size::xs())
         .line_height(font_size::line_xs())
         .font_weight(font_weight::medium())
-        .whitespace_nowrap()
+        .truncate()
         .shadow(shadow::md(app_tokens.shadow_color))
         .child(message)
 }
@@ -1158,30 +1188,134 @@ mod tests {
     }
 
     #[test]
+    fn hover_trigger_waits_for_configured_delay() {
+        let now = Instant::now();
+        let mut trigger_since = None;
+        let delay = Duration::from_millis(200);
+
+        assert!(!hover_trigger_elapsed(true, &mut trigger_since, delay, now));
+        assert!(!hover_trigger_elapsed(
+            true,
+            &mut trigger_since,
+            delay,
+            now + Duration::from_millis(199)
+        ));
+        assert!(hover_trigger_elapsed(
+            true,
+            &mut trigger_since,
+            delay,
+            now + Duration::from_millis(200)
+        ));
+    }
+
+    #[test]
+    fn hover_trigger_resets_after_cursor_leaves_zone() {
+        let now = Instant::now();
+        let mut trigger_since = None;
+        let delay = Duration::from_millis(200);
+
+        assert!(!hover_trigger_elapsed(true, &mut trigger_since, delay, now));
+        assert!(!hover_trigger_elapsed(
+            false,
+            &mut trigger_since,
+            delay,
+            now + Duration::from_millis(150)
+        ));
+        assert!(!hover_trigger_elapsed(
+            true,
+            &mut trigger_since,
+            delay,
+            now + Duration::from_millis(150)
+        ));
+        assert!(!hover_trigger_elapsed(
+            true,
+            &mut trigger_since,
+            delay,
+            now + Duration::from_millis(349)
+        ));
+        assert!(hover_trigger_elapsed(
+            true,
+            &mut trigger_since,
+            delay,
+            now + Duration::from_millis(350)
+        ));
+    }
+
+    #[test]
+    fn zero_hover_trigger_reveals_immediately() {
+        let now = Instant::now();
+        let mut trigger_since = None;
+
+        assert!(hover_trigger_elapsed(
+            true,
+            &mut trigger_since,
+            Duration::ZERO,
+            now
+        ));
+    }
+
+    #[test]
     fn reveal_grace_holds_visibility_until_timeout() {
         let now = Instant::now();
         let mut reveal_until = None;
+        let timeout = Duration::from_secs(1);
 
         assert!(resolve_dock_visibility(
             DockBehavior::Hover,
             true,
             false,
             &mut reveal_until,
-            now
+            now,
+            timeout
         ));
         assert!(resolve_dock_visibility(
             DockBehavior::Hover,
             false,
             false,
             &mut reveal_until,
-            now + Duration::from_millis(999)
+            now + Duration::from_millis(999),
+            timeout
         ));
         assert!(!resolve_dock_visibility(
             DockBehavior::Hover,
             false,
             false,
             &mut reveal_until,
-            now + Duration::from_millis(1001)
+            now + Duration::from_millis(1001),
+            timeout
+        ));
+        assert_eq!(reveal_until, None);
+    }
+
+    #[test]
+    fn configured_hide_timeout_controls_reveal_grace() {
+        let now = Instant::now();
+        let mut reveal_until = None;
+        let timeout = Duration::from_millis(2500);
+
+        assert!(resolve_dock_visibility(
+            DockBehavior::Hover,
+            true,
+            false,
+            &mut reveal_until,
+            now,
+            timeout
+        ));
+        assert!(resolve_dock_visibility(
+            DockBehavior::Hover,
+            false,
+            false,
+            &mut reveal_until,
+            now + Duration::from_millis(2499),
+            timeout
+        ));
+        assert!(!resolve_dock_visibility(
+            DockBehavior::Hover,
+            false,
+            false,
+            &mut reveal_until,
+            now + Duration::from_millis(2501),
+            timeout
         ));
         assert_eq!(reveal_until, None);
     }
@@ -1190,34 +1324,39 @@ mod tests {
     fn dock_interaction_extends_reveal_grace() {
         let now = Instant::now();
         let mut reveal_until = None;
+        let timeout = Duration::from_secs(1);
 
         assert!(resolve_dock_visibility(
             DockBehavior::Hover,
             true,
             false,
             &mut reveal_until,
-            now
+            now,
+            timeout
         ));
         assert!(resolve_dock_visibility(
             DockBehavior::Hover,
             false,
             true,
             &mut reveal_until,
-            now + Duration::from_millis(500)
+            now + Duration::from_millis(500),
+            timeout
         ));
         assert!(resolve_dock_visibility(
             DockBehavior::Hover,
             false,
             false,
             &mut reveal_until,
-            now + Duration::from_millis(1400)
+            now + Duration::from_millis(1400),
+            timeout
         ));
         assert!(!resolve_dock_visibility(
             DockBehavior::Hover,
             false,
             false,
             &mut reveal_until,
-            now + Duration::from_millis(1501)
+            now + Duration::from_millis(1501),
+            timeout
         ));
     }
 
@@ -1225,13 +1364,15 @@ mod tests {
     fn visible_and_hidden_behaviors_ignore_reveal_grace() {
         let now = Instant::now();
         let mut reveal_until = Some(now + duration::reveal_timeout());
+        let timeout = duration::reveal_timeout();
 
         assert!(resolve_dock_visibility(
             DockBehavior::Visible,
             false,
             false,
             &mut reveal_until,
-            now
+            now,
+            timeout
         ));
         assert_eq!(reveal_until, None);
         assert!(!resolve_dock_visibility(
@@ -1239,7 +1380,8 @@ mod tests {
             true,
             true,
             &mut reveal_until,
-            now
+            now,
+            timeout
         ));
         assert_eq!(reveal_until, None);
     }

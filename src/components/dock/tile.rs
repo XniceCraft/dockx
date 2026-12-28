@@ -232,6 +232,9 @@ impl RenderOnce for DockTile {
             .items_center()
             .justify_center()
             .size(tile_size)
+            .when(matches!(self.kind, TileKind::App { .. }), |element| {
+                element.cursor_pointer()
+            })
             .when(self.dragging, |element| element.opacity(DRAGGING_OPACITY))
             .child(animated);
 

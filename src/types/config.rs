@@ -106,6 +106,14 @@ fn default_fullscreen_behavior() -> DockBehavior {
     DockBehavior::Hidden
 }
 
+fn default_hide_timeout_ms() -> u32 {
+    1000
+}
+
+fn default_hover_trigger_ms() -> u32 {
+    0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, Deserialize)]
 pub struct AppEntry {
     pub name: String,
@@ -139,6 +147,10 @@ pub struct DockConfig {
     pub app_maximized_behavior: DockBehavior,
     #[serde(rename = "fullscreenBehavior", default = "default_fullscreen_behavior")]
     pub fullscreen_behavior: DockBehavior,
+    #[serde(rename = "hideTimeoutMs", default = "default_hide_timeout_ms")]
+    pub hide_timeout_ms: u32,
+    #[serde(rename = "hoverTriggerMs", default = "default_hover_trigger_ms")]
+    pub hover_trigger_ms: u32,
     #[serde(rename = "excludedApps", default)]
     pub excluded_apps: Vec<ExcludedApp>,
     #[serde(default)]
@@ -156,6 +168,8 @@ impl Default for DockConfig {
             app_open_behavior: DockBehavior::Visible,
             app_maximized_behavior: default_app_maximized_behavior(),
             fullscreen_behavior: default_fullscreen_behavior(),
+            hide_timeout_ms: default_hide_timeout_ms(),
+            hover_trigger_ms: default_hover_trigger_ms(),
             excluded_apps: Vec::new(),
             apps: Vec::new(),
         }
@@ -190,6 +204,8 @@ mod tests {
         assert_eq!(config.app_open_behavior, DockBehavior::Visible);
         assert_eq!(config.app_maximized_behavior, DockBehavior::Hover);
         assert_eq!(config.fullscreen_behavior, DockBehavior::Hidden);
+        assert_eq!(config.hide_timeout_ms, 1000);
+        assert_eq!(config.hover_trigger_ms, 0);
         assert_eq!(config.excluded_apps.len(), 0);
         assert_eq!(config.apps.len(), 2);
         assert_eq!(config.apps[0].name, "Firefox");
@@ -210,6 +226,8 @@ mod tests {
             "appOpenBehavior": "hover",
             "appMaximizedBehavior": "visible",
             "fullscreenBehavior": "visible",
+            "hideTimeoutMs": 2500,
+            "hoverTriggerMs": 300,
             "excludedApps": [
                 { "name": "Steam", "path": "C:\\Steam\\steam.exe" }
             ],
@@ -229,6 +247,8 @@ mod tests {
         assert_eq!(config.app_open_behavior, DockBehavior::Hover);
         assert_eq!(config.app_maximized_behavior, DockBehavior::Visible);
         assert_eq!(config.fullscreen_behavior, DockBehavior::Visible);
+        assert_eq!(config.hide_timeout_ms, 2500);
+        assert_eq!(config.hover_trigger_ms, 300);
         assert_eq!(config.excluded_apps.len(), 1);
         assert_eq!(config.excluded_apps[0].name, "Steam");
         assert_eq!(config.apps.len(), 1);
@@ -242,6 +262,8 @@ mod tests {
         assert!(encoded.contains(r#""appOpenBehavior":"hover""#));
         assert!(encoded.contains(r#""appMaximizedBehavior":"visible""#));
         assert!(encoded.contains(r#""fullscreenBehavior":"visible""#));
+        assert!(encoded.contains(r#""hideTimeoutMs":2500"#));
+        assert!(encoded.contains(r#""hoverTriggerMs":300"#));
 
         let Ok(decoded) = serde_json::from_str::<DockConfig>(&encoded) else {
             panic!("encoded config did not parse");

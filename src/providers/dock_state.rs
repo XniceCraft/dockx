@@ -313,6 +313,8 @@ impl DockState {
         self.config.app_open_behavior = settings.app_open_behavior;
         self.config.app_maximized_behavior = settings.app_maximized_behavior;
         self.config.fullscreen_behavior = settings.fullscreen_behavior;
+        self.config.hide_timeout_ms = settings.hide_timeout_ms;
+        self.config.hover_trigger_ms = settings.hover_trigger_ms;
         self.config
             .excluded_apps
             .clone_from(&settings.excluded_apps);
@@ -848,6 +850,8 @@ mod tests {
         draft.app_open_behavior = DockBehavior::Hover;
         draft.app_maximized_behavior = DockBehavior::Visible;
         draft.fullscreen_behavior = DockBehavior::Hover;
+        draft.hide_timeout_ms = 2500;
+        draft.hover_trigger_ms = 300;
         draft.excluded_apps = vec![ExcludedApp {
             name: "Steam".to_owned(),
             path: PathBuf::from(r"C:\Steam\steam.exe"),
@@ -861,6 +865,8 @@ mod tests {
         assert_eq!(state.config.app_open_behavior, DockBehavior::Hover);
         assert_eq!(state.config.app_maximized_behavior, DockBehavior::Visible);
         assert_eq!(state.config.fullscreen_behavior, DockBehavior::Hover);
+        assert_eq!(state.config.hide_timeout_ms, 2500);
+        assert_eq!(state.config.hover_trigger_ms, 300);
         assert_eq!(state.config.excluded_apps, draft.excluded_apps);
         assert_eq!(state.config.apps.len(), 1);
         assert!(state.config_error.is_none());
@@ -878,6 +884,8 @@ mod tests {
         assert_eq!(config.app_open_behavior, DockBehavior::Hover);
         assert_eq!(config.app_maximized_behavior, DockBehavior::Visible);
         assert_eq!(config.fullscreen_behavior, DockBehavior::Hover);
+        assert_eq!(config.hide_timeout_ms, 2500);
+        assert_eq!(config.hover_trigger_ms, 300);
         assert_eq!(config.excluded_apps.len(), 1);
         assert_eq!(config.apps.len(), 1);
     }

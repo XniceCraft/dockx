@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
@@ -15,6 +16,7 @@ use gpui_kit::{
 
 use crate::components::ui::app_icon::AppIcon;
 use crate::components::ui::button::{AppButton, ButtonVariant};
+use crate::components::ui::number_input::AppNumberInput;
 use crate::components::ui::segmented::AppSegmentedControl;
 use crate::components::ui::select::{AppSelect, AppSelectState};
 use crate::components::ui::switch::AppSwitch;
@@ -32,7 +34,18 @@ use crate::types::config::{DockBehavior, DockConfig, ExcludedApp, MonitorSelecti
 
 pub const SETTINGS_WINDOW_TITLE: &str = "Dock Settings";
 
+const HIDE_TIMEOUT_MAX_MS: u32 = 10_000;
+const HOVER_TRIGGER_MAX_MS: u32 = 5_000;
+const HIDE_TIMEOUT_STEP_MS: f64 = 100.0;
+const HOVER_TRIGGER_STEP_MS: f64 = 50.0;
+
 type MonitorSelectState = SelectState<SearchableVec<String>>;
+type TimeoutFields = (
+    Entity<InputState>,
+    Entity<InputState>,
+    Subscription,
+    Subscription,
+);
 
 #[derive(Default)]
 struct InitialSize {
@@ -48,7 +61,11 @@ pub struct SettingsPage {
     initial_size: Rc<InitialSize>,
     monitor_options: Vec<(MonitorSelection, String)>,
     monitor_select: Entity<AppSelectState>,
+    hide_timeout_input: Entity<InputState>,
+    hover_trigger_input: Entity<InputState>,
     _monitor_subscription: Subscription,
+    _hide_timeout_subscription: Subscription,
+    _hover_trigger_subscription: Subscription,
     _appearance_subscription: Subscription,
     _excluded_icon_task: Option<Task<()>>,
     picker_task: Option<Task<()>>,
@@ -98,6 +115,7 @@ impl SettingsPage {
                 }
             },
         );
+        let (hide_input, trigger_input, hide_sub, trigger_sub) = timeout_fields(window, cx, &draft);
         let appearance_subscription = observe_appearance(window);
         let excluded_icons = draft.excluded_apps.iter().map(|_| None).collect();
         let icon_jobs: Vec<(usize, PathBuf)> = draft
@@ -142,7 +160,11 @@ impl SettingsPage {
             initial_size: Rc::new(InitialSize::default()),
             monitor_options,
             monitor_select,
+            hide_timeout_input: hide_input,
+            hover_trigger_input: trigger_input,
             _monitor_subscription: monitor_subscription,
+            _hide_timeout_subscription: hide_sub,
+            _hover_trigger_subscription: trigger_sub,
             _appearance_subscription: appearance_subscription,
             _excluded_icon_task: excluded_icon_task,
             picker_task: None,
@@ -220,8 +242,16 @@ impl SettingsPage {
         self.draft.app_open_behavior = defaults.app_open_behavior;
         self.draft.app_maximized_behavior = defaults.app_maximized_behavior;
         self.draft.fullscreen_behavior = defaults.fullscreen_behavior;
+        self.draft.hide_timeout_ms = defaults.hide_timeout_ms;
+        self.draft.hover_trigger_ms = defaults.hover_trigger_ms;
         self.draft.excluded_apps = defaults.excluded_apps;
         self.excluded_icons.clear();
+        self.hide_timeout_input.update(cx, |state, cx| {
+            state.set_value(defaults.hide_timeout_ms.to_string(), window, cx);
+        });
+        self.hover_trigger_input.update(cx, |state, cx| {
+            state.set_value(defaults.hover_trigger_ms.to_string(), window, cx);
+        });
         let primary_index = self
             .monitor_options
             .iter()
@@ -317,21 +347,6 @@ impl SettingsPage {
             cx,
             |config, behavior| config.fullscreen_behavior = behavior,
         );
-        let trigger_segmented = AppSegmentedControl::new(
-            "settings-trigger-zone",
-            self.draft.trigger_zone,
-            [
-                (TriggerZone::Small, SharedString::from("Small")),
-                (TriggerZone::Medium, SharedString::from("Medium")),
-                (TriggerZone::Large, SharedString::from("Large")),
-            ],
-        )
-        .on_change(cx.processor(
-            |this: &mut SettingsPage, zone: TriggerZone, _window, cx| {
-                this.draft.trigger_zone = zone;
-                cx.notify();
-            },
-        ));
         let card = card(app_tokens.card, border)
             .child(row(
                 "Desktop",
@@ -364,15 +379,62 @@ impl SettingsPage {
                 foreground,
                 muted,
             ))
-            .child(divider(border))
-            .child(row(
+            .children(self.render_trigger_rows(foreground, muted, border, cx));
+        section("BEHAVIOR", card, muted)
+    }
+
+    fn render_trigger_rows(
+        &self,
+        foreground: Hsla,
+        muted: Hsla,
+        border: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let trigger_segmented = AppSegmentedControl::new(
+            "settings-trigger-zone",
+            self.draft.trigger_zone,
+            [
+                (TriggerZone::Small, SharedString::from("Small")),
+                (TriggerZone::Medium, SharedString::from("Medium")),
+                (TriggerZone::Large, SharedString::from("Large")),
+            ],
+        )
+        .on_change(cx.processor(
+            |this: &mut SettingsPage, zone: TriggerZone, _window, cx| {
+                this.draft.trigger_zone = zone;
+                cx.notify();
+            },
+        ));
+        let hide_timeout =
+            AppNumberInput::new(&self.hide_timeout_input, "Hide timeout").suffix("ms");
+        let hover_trigger =
+            AppNumberInput::new(&self.hover_trigger_input, "Hover trigger").suffix("ms");
+        vec![
+            divider(border),
+            row(
                 "Trigger zone",
                 "Height of the hot area on the left edge.",
                 trigger_segmented,
                 foreground,
                 muted,
-            ));
-        section("BEHAVIOR", card, muted)
+            ),
+            divider(border),
+            row(
+                "Hover trigger",
+                "How long the cursor must stay in the trigger zone before the dock appears.",
+                hover_trigger,
+                foreground,
+                muted,
+            ),
+            divider(border),
+            row(
+                "Hide timeout",
+                "How long the dock stays visible after the cursor leaves.",
+                hide_timeout,
+                foreground,
+                muted,
+            ),
+        ]
     }
 
     fn render_excluded(&self, cx: &mut Context<Self>) -> Div {
@@ -560,6 +622,92 @@ fn apply_initial_size(state: &InitialSize, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+fn timeout_fields(
+    window: &mut Window,
+    cx: &mut Context<SettingsPage>,
+    draft: &DockConfig,
+) -> TimeoutFields {
+    let hide_timeout_input = timeout_input(
+        window,
+        cx,
+        draft.hide_timeout_ms,
+        HIDE_TIMEOUT_MAX_MS,
+        HIDE_TIMEOUT_STEP_MS,
+    );
+    let hover_trigger_input = timeout_input(
+        window,
+        cx,
+        draft.hover_trigger_ms,
+        HOVER_TRIGGER_MAX_MS,
+        HOVER_TRIGGER_STEP_MS,
+    );
+    let hide_timeout_subscription = timeout_subscription(
+        &hide_timeout_input,
+        window,
+        cx,
+        HIDE_TIMEOUT_MAX_MS,
+        |config, value| config.hide_timeout_ms = value,
+    );
+    let hover_trigger_subscription = timeout_subscription(
+        &hover_trigger_input,
+        window,
+        cx,
+        HOVER_TRIGGER_MAX_MS,
+        |config, value| config.hover_trigger_ms = value,
+    );
+    (
+        hide_timeout_input,
+        hover_trigger_input,
+        hide_timeout_subscription,
+        hover_trigger_subscription,
+    )
+}
+
+fn timeout_input(
+    window: &mut Window,
+    cx: &mut Context<SettingsPage>,
+    value_ms: u32,
+    max_ms: u32,
+    step_ms: f64,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .default_value(value_ms.to_string())
+            .min(0.0)
+            .max(f64::from(max_ms))
+            .step(step_ms)
+    })
+}
+
+fn timeout_subscription(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<SettingsPage>,
+    max_ms: u32,
+    apply: impl Fn(&mut DockConfig, u32) + Copy + 'static,
+) -> Subscription {
+    cx.subscribe_in(
+        input,
+        window,
+        move |this, state, event: &InputEvent, _window, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(value) = parse_timeout_ms(&state.read(cx).value(), max_ms)
+            {
+                apply(&mut this.draft, value);
+                cx.notify();
+            }
+        },
+    )
+}
+
+fn parse_timeout_ms(value: &str, max_ms: u32) -> Option<u32> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .map(|milliseconds| milliseconds.min(max_ms))
+}
+
 fn monitor_options(monitors: &[MonitorInfo]) -> Vec<(MonitorSelection, String)> {
     let mut options = vec![(MonitorSelection::Primary, "Primary".to_owned())];
     for (index, monitor) in monitors.iter().enumerate() {
@@ -701,6 +849,16 @@ mod tests {
             is_primary,
             scale_factor: 1.0,
         }
+    }
+
+    #[test]
+    fn timeout_values_clamp_and_reject_invalid_text() {
+        assert_eq!(parse_timeout_ms("250", 1000), Some(250));
+        assert_eq!(parse_timeout_ms(" 1200 ", 1000), Some(1000));
+        assert_eq!(parse_timeout_ms("0", 1000), Some(0));
+        assert_eq!(parse_timeout_ms("", 1000), None);
+        assert_eq!(parse_timeout_ms("-5", 1000), None);
+        assert_eq!(parse_timeout_ms("12.5", 1000), None);
     }
 
     #[test]

@@ -460,6 +460,9 @@ pub mod layout_size {
     pub fn settings_select_width() -> Pixels {
         px(176.0)
     }
+    pub fn settings_number_input_width() -> Pixels {
+        px(144.0)
+    }
 
     pub fn segmented_height() -> Pixels {
         px(28.0)
